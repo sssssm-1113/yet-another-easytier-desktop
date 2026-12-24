@@ -336,7 +336,7 @@ function connect(p, quiet = false) {
   r.lastPoll = 0;
   r.sessionId = uid();
   appendLog(p.id, 'info', 'ui', `正在启动网络「${p.name}」…`);
-  renderSidebar(); renderView(!S.ui.live); syncMenu();
+  renderRuntimeUI();
 
   if (isDemo()) simulateConnect(p, quiet); else return realConnect(p);
 }
@@ -452,7 +452,7 @@ function toggleNetwork(id) {
 
 /* ---------------------------------------------------------------- polling */
 
-async function pollProfile(p, force = false) {
+async function pollProfile(p, force = false, notify = renderRuntimeUI) {
   const r = rt(p.id);
   if (!['running', 'connecting'].includes(r.status) || r.startPending) return;
   const token = r.token;
@@ -481,7 +481,7 @@ async function pollProfile(p, force = false) {
           (r.status === 'running' && r.pollFailures >= 3)) {
         r.status = 'failed';
         appendLog(p.id, 'error', 'ui', `无法读取 RPC 端口 ${p.rpcPort} 的状态；核心可能仍在运行，请断开后重试。`);
-        renderRuntimeUI();
+        notify();
       }
       return;
     }
@@ -500,7 +500,7 @@ async function pollProfile(p, force = false) {
     r.metrics = computeMetrics(peers, r.startedAt);
     r.latHist.push(r.metrics.latency);
     if (r.latHist.length > 48) r.latHist.shift();
-    renderRuntimeUI();
+    notify();
   } finally {
     if (r.pollingToken === token) r.pollingToken = null;
   }
@@ -758,13 +758,20 @@ function copyText(text, label = '已复制') {
   } else fallback();
 }
 
+let menuSignature;
 function syncMenu() {
+  const state = {
+    networks: S.profiles.map(p => ({ id: p.id, name: p.name, status: rt(p.id).status })),
+    demo: isDemo()
+  };
+  const signature = JSON.stringify(state);
+  if (signature === menuSignature) return;
+  menuSignature = signature;
   clearTimeout(S.menuTimer);
   S.menuTimer = setTimeout(() => {
-    bridge.updateMenu({
-      networks: S.profiles.map(p => ({ id: p.id, name: p.name, status: rt(p.id).status })),
-      demo: isDemo()
-    }).catch(() => {});
+    bridge.updateMenu(state).catch(() => {
+      if (menuSignature === signature) menuSignature = undefined;
+    });
   }, 120);
 }
 
@@ -777,13 +784,60 @@ function runtimeViewCanRefresh() {
 }
 
 function renderRuntimeUI() {
-  renderSidebar(); syncMenu();
-  if (runtimeViewCanRefresh()) renderView(true);
-  else if (S.ui.view === 'network') {
-    // Refresh the status/actions separately; never replace the form or search input.
-    const header = document.querySelector('.detail-head');
-    const p = S.profiles.find(p => p.id === S.ui.networkId);
-    if (header && p) header.outerHTML = renderDetailHead(p);
+  syncMenu();
+  if (document.hidden) return;
+  renderSidebar();
+  if (S.ui.view === 'settings') return;
+  const logs = S.ui.view === 'network' && S.ui.tab === 'logs';
+  if (!logs && runtimeViewCanRefresh()) {
+    renderView(true, true);
+  } else if (S.ui.view === 'network') {
+    // Keep the form, log viewport and focused search fields alive.
+    const header = $('.detail-head');
+    const p = S.profiles.find(x => x.id === S.ui.networkId);
+    if (header && p) {
+      patchContents(header, renderDetailHead(p), true);
+      const tabs = $('.tabs');
+      if (tabs) patchContents(tabs, detailTabs(p));
+    }
+    if (logs) appendLogsLive();
+  }
+}
+
+// Only patch live metrics. Explicit navigation and form edits still render normally.
+function patchContents(root, html, outer = false) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const next = outer ? template.content.firstElementChild : template.content;
+  patchNode(root, next);
+}
+
+function patchNode(node, next) {
+  if (node.isEqualNode(next)) return;
+  if (node.nodeType === Node.TEXT_NODE) {
+    node.data = next.data;
+    return;
+  }
+  if (next.nodeType === Node.ELEMENT_NODE) {
+    for (const attr of node.getAttributeNames()) {
+      if (!next.hasAttribute(attr)) node.removeAttribute(attr);
+    }
+    for (const attr of next.attributes) {
+      if (node.getAttribute(attr.name) !== attr.value) node.setAttribute(attr.name, attr.value);
+    }
+  }
+  let old = node.firstChild;
+  for (const child of Array.from(next.childNodes)) {
+    if (!old) { node.appendChild(child); continue; }
+    const sibling = old.nextSibling;
+    if (old.nodeName !== child.nodeName || old.namespaceURI !== child.namespaceURI) old.replaceWith(child);
+    else patchNode(old, child);
+    old = sibling;
+  }
+  while (old) {
+    const sibling = old.nextSibling;
+    old.remove();
+    old = sibling;
   }
 }
 
@@ -804,7 +858,7 @@ function renderSidebar(force = false) {
   const sideTx = sum(S.profiles.map(p => rt(p.id).metrics.tx));
   const sideHist = S.profiles.flatMap(p => rt(p.id).latHist).slice(-24);
   const sig = [S.ui.view, S.ui.networkId, S.profiles.length, connected,
-    S.profiles.map(p => p.id + ':' + rt(p.id).status).join(',')].join('|');
+    S.profiles.map(p => p.id + ':' + rt(p.id).status + ':' + rt(p.id).metrics.peers).join(',')].join('|');
   if (!force && sig === S._sidebarSig) { updateSidebarLive(); return; }
   S._sidebarSig = sig;
   const coreLabel = isDemo() ? '演示模式' : `Core ${coreVersionShort() || '已就绪'}`;
@@ -869,14 +923,21 @@ function renderSidebar(force = false) {
 function updateSidebarLive() {
   const rx = sum(S.profiles.map(p => rt(p.id).metrics.rx));
   const tx = sum(S.profiles.map(p => rt(p.id).metrics.tx));
-  const top = $('.st-top b');
-  if (top) top.textContent = fmtBytes(rx + tx);
-  const foot = $('.st-foot');
-  if (foot) foot.innerHTML = `<span>↓ ${fmtBytes(rx)}</span><span>↑ ${fmtBytes(tx)}</span>`;
-  const hist = S.profiles.flatMap(p => rt(p.id).latHist).slice(-24);
-  if (S.tickCounter % 6 === 0) {
-    const spark = $('.st-spark');
-    if (spark) spark.innerHTML = sparkSVG(hist, 210, 34, '#3F6DF6');
+  const setText = (selector, text) => {
+    const el = $(selector);
+    if (el && el.textContent !== text) el.textContent = text;
+  };
+  setText('.st-top b', fmtBytes(rx + tx));
+  setText('.st-foot span:first-child', '↓ ' + fmtBytes(rx));
+  setText('.st-foot span:last-child', '↑ ' + fmtBytes(tx));
+  const spark = $('.st-spark');
+  if (spark) {
+    const hist = S.profiles.flatMap(p => rt(p.id).latHist).slice(-24);
+    const {area, d} = sparkPaths(hist, 210, 34);
+    const paths = spark.querySelectorAll('path');
+    [area, d].forEach((value, i) => {
+      if (paths[i] && paths[i].getAttribute('d') !== value) paths[i].setAttribute('d', value);
+    });
   }
 }
 
@@ -918,7 +979,7 @@ function pageHead(title, subtitle, actions = '') {
   </div>`;
 }
 
-function renderView(keepScroll = false) {
+function renderView(keepScroll = false, live = false) {
   const scroller = $('#view');
   const top = scroller.scrollTop;
   let html = '';
@@ -932,6 +993,10 @@ function renderView(keepScroll = false) {
     html = S.profiles.length ? renderOverview() : renderOnboarding();
   }
 
+  if (live) {
+    patchContents(scroller, html);
+    return;
+  }
   scroller.innerHTML = html;
   if (keepScroll) {
     const page = scroller.querySelector('.page');
@@ -1116,7 +1181,7 @@ function bannerMesh() {
   </svg>`;
 }
 
-function sparkSVG(values, w = 150, h = 52, color = '#4C7DFF') {
+function sparkPaths(values, w, h) {
   if (!values || values.length < 2) values = [0, 0, 0];
   if (values.length > 4) {
     values = values.map((v, i, a) => {
@@ -1137,7 +1202,12 @@ function sparkSVG(values, w = 150, h = 52, color = '#4C7DFF') {
     d += ` C ${mx.toFixed(1)} ${prev[1].toFixed(1)}, ${mx.toFixed(1)} ${cur[1].toFixed(1)}, ${cur[0].toFixed(1)} ${cur[1].toFixed(1)}`;
   }
   const area = `${d} L${w} ${h} L0 ${h} Z`;
-  const gid = 'sg' + Math.random().toString(36).slice(2, 7);
+  return {area, d};
+}
+
+function sparkSVG(values, w, h, color) {
+  const {area, d} = sparkPaths(values, w, h);
+  const gid = 'spark-' + w + '-' + h;
   return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="100%" preserveAspectRatio="none">
     <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="${color}" stop-opacity=".22"/>
@@ -1176,22 +1246,25 @@ function renderDetailHead(p) {
     </div>`;
 }
 
-function renderDetail(p) {
+function detailTabs(p) {
   const r = rt(p.id);
   const running = r.status === 'running';
   const peersCount = r.peers.filter(x => !x.isLocal).length;
-  const tab = S.ui.tab;
-
-  return `<div class="page">
-    ${renderDetailHead(p)}
-
-    <div class="tabs">
+  return `
       ${tabBtn('overview', '总览')}
       ${tabBtn('peers', '节点', running || peersCount ? peersCount : null)}
       ${tabBtn('routes', '路由', r.routes.length || null)}
       ${tabBtn('config', '配置')}
       ${tabBtn('logs', '日志', r.logs.length ? '' : null)}
-    </div>
+`;
+}
+
+function renderDetail(p) {
+  const tab = S.ui.tab;
+  return `<div class="page">
+    ${renderDetailHead(p)}
+
+    <div class="tabs">${detailTabs(p)}</div>
 
     ${tab === 'overview' ? detailOverview(p)
       : tab === 'peers' ? detailPeers(p)
@@ -1867,7 +1940,7 @@ function parseCoreLine(raw) {
 
 function logLineHTML(l) {
   const cls = ['info', 'warn', 'error', 'debug', 'trace'].includes(l.level) ? l.level : 'info';
-  return `<div class="log-line ${cls}">
+  return `<div class="log-line ${cls}" data-seq="${l.seq}">
     <span class="log-time">${fmtTime(l.t)}</span>
     <span class="log-level ${cls}">${l.level.toUpperCase()}</span>
     <span class="log-target">${esc(l.target)}</span>
@@ -1886,7 +1959,14 @@ function appendLogsLive() {
   const version = logFingerprint(all);
   if (consoleEl.dataset.version === version) return;
   const top = consoleEl.scrollTop;
-  consoleEl.innerHTML = all.map(logLineHTML).join('') || '<div class="log-empty">没有匹配的日志</div>';
+  const last = Number(consoleEl.lastElementChild?.dataset.seq);
+  const overlap = all.findIndex(line => line.seq === last);
+  if (overlap < 0) {
+    consoleEl.innerHTML = all.map(logLineHTML).join('') || '<div class="log-empty">没有匹配的日志</div>';
+  } else {
+    while (Number(consoleEl.firstElementChild?.dataset.seq) < all[0].seq) consoleEl.firstElementChild.remove();
+    consoleEl.insertAdjacentHTML('beforeend', all.slice(overlap + 1).map(logLineHTML).join(''));
+  }
   consoleEl.dataset.version = version;
   if (S.ui.autoScroll) scrollLogsToEnd();
   else consoleEl.scrollTop = top;
@@ -2010,7 +2090,7 @@ function renderSettings() {
         <div class="brand-mark about-mark">${brandGlyph()}</div>
         <div>
           <div class="about-title">EasyTier Desktop</div>
-          <div class="about-sub">版本 ${esc(S.meta.appVersion || '1.0.3')} · 基于 EasyTier Core 的 macOS 图形客户端<br>界面对官方客户端进行了重新设计，网络能力由 EasyTier 提供。</div>
+          <div class="about-sub">版本 ${esc(S.meta.appVersion || '1.0.4')} · 基于 EasyTier Core 的 macOS 图形客户端<br>界面对官方客户端进行了重新设计，网络能力由 EasyTier 提供。</div>
         </div>
         <div class="about-links">
           <button class="btn secondary sm" data-action="open-url" data-url="https://easytier.cn">官网 ${icon('external', 'sm')}</button>
@@ -2584,7 +2664,7 @@ function refreshNow() {
     renderView(true);
     toast('数据已刷新');
   } else {
-    pollProfile(p, true).then(() => { renderRuntimeUI(); toast('状态查询已完成'); });
+    pollProfile(p, true).then(() => toast('状态查询已完成'));
   }
 }
 
@@ -2610,52 +2690,59 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () 
 
 /* --------------------------------------------------------------- live loop */
 
-let pointerInView = false;
-
 function liveTick() {
   if (!S.ui.ready) return;
+  if (!isDemo()) return realTick();
+  if (document.hidden) return;
   S.tickCounter++;
-
-  if (isDemo()) demoTick();
-  else realTick();
-
-  renderSidebar();
-
-  const active = document.activeElement;
-  const typing = active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName);
-  const canLive = !typing && runtimeViewCanRefresh();
-
-  if (canLive && !pointerInView && S.tickCounter % 2 === 0) {
-    if (S.ui.view === 'overview') renderView(true);
-    else if (S.ui.view === 'network' && ['overview', 'peers', 'routes'].includes(S.ui.tab)) renderView(true);
-  }
-  if (S.ui.view === 'network' && S.ui.tab === 'logs' && S.tickCounter % 2 === 0) appendLogsLive();
+  demoTick();
+  if (S.tickCounter % 2 === 0) renderRuntimeUI();
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !S.ui.ready) return;
+  // Show any connection changes received via the menu while hidden.
+  renderRuntimeUI();
+  if (!isDemo()) realTick();
+});
 
 let realTickBusy = false;
 async function realTick() {
   if (realTickBusy) return;
   realTickBusy = true;
+  let dirty = false;
+  const changed = () => { dirty = true; };
   try {
     for (const p of S.profiles.slice()) {
       const r = S.runtime[p.id];
       if (!r || !r.coreActive) continue;
-      await pollProfile(p);
+      // Native coreExit events remain active. Finish handshakes even while hidden.
+      if (document.hidden && r.status !== 'connecting') continue;
+      await pollProfile(p, false, changed);
+      if (document.hidden || !r.coreActive || S.runtime[p.id] !== r) continue;
       if (Date.now() - r.lastLogPoll <= 1200) continue;
       const token = r.token;
       r.lastLogPoll = Date.now();
       const res = await bridge.readLog({ profileId: p.id, offset: r.logOffset }).catch(() => null);
       if (!res || r.token !== token || S.runtime[p.id] !== r) continue;
       r.logOffset = res.offset;
-      if (res.reset) r.logRemainder = '';
+      if (res.reset || res.skipped) r.logRemainder = '';
+      if (res.skipped) {
+        appendLog(p.id, 'warn', 'ui', '积压日志超过 256 KiB，已跳到最近 64 KiB。完整记录请查看 core.log。');
+        changed();
+      }
       const lines = (r.logRemainder + (res.data || '')).split('\n');
-      r.logRemainder = lines.pop();
+      r.logRemainder = lines.pop().slice(-65536);
+      if (lines.length) changed();
       for (const line of lines) {
         const parsed = parseCoreLine(line);
         if (parsed) appendLog(p.id, parsed.level, parsed.target, parsed.message);
       }
     }
-  } finally { realTickBusy = false; }
+  } finally {
+    realTickBusy = false;
+    if (dirty) renderRuntimeUI();
+  }
 }
 
 /* ------------------------------------------------------------------- boot */
@@ -2664,7 +2751,7 @@ async function boot() {
   try {
     S.meta = await bridge.init();
   } catch (e) {
-    S.meta = { coreAvailable: false, cliAvailable: false, supportDir: '~/Library/Application Support/EasyTier Desktop', hostname: 'Mac', appVersion: '1.0.3' };
+    S.meta = { coreAvailable: false, cliAvailable: false, supportDir: '~/Library/Application Support/EasyTier Desktop', hostname: 'Mac', appVersion: '1.0.4' };
   }
 
   let saved = null;
@@ -2704,7 +2791,7 @@ async function boot() {
     const parsed = parseCoreLine(data.line || '');
     if (!parsed) return;
     appendLog(data.id, parsed.level, parsed.target, parsed.message);
-    if (S.ui.networkId === data.id && S.ui.tab === 'logs') appendLogsLive();
+    if (!document.hidden && S.ui.networkId === data.id && S.ui.tab === 'logs') appendLogsLive();
   });
 
   bridge.on('coreExit', (data) => {
@@ -2748,11 +2835,4 @@ async function boot() {
   setInterval(liveTick, 1000);
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-  const view = $('#view');
-  if (view) {
-    view.addEventListener('mouseenter', () => { pointerInView = true; });
-    view.addEventListener('mouseleave', () => { pointerInView = false; });
-  }
-  boot();
-});
+document.addEventListener('DOMContentLoaded', boot);

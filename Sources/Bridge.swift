@@ -98,7 +98,7 @@ final class Bridge: NSObject, WKScriptMessageHandler {
         let core = corePath
         let cli = cliPath
         let loginItem = SMAppService.mainApp.status == .enabled
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.3"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.4"
         return [
             "supportDir": supportURL.path,
             "coreAvailable": core != nil,
@@ -115,18 +115,14 @@ final class Bridge: NSObject, WKScriptMessageHandler {
     }
 
     private func respond(_ id: Int, _ payload: [String: Any]) {
-        guard let webView else { return }
-        guard JSONSerialization.isValidJSONObject(payload),
-              let data = try? JSONSerialization.data(withJSONObject: payload),
-              let json = String(data: data, encoding: .utf8) else { return }
-        webView.evaluateJavaScript("window.__etResolve(\(id), \(json));", completionHandler: nil)
+        // Reuse the same script source across polls, even for large CLI responses.
+        webView?.callAsyncJavaScript("window.__etResolve(id, payload)",
+            arguments: ["id": id, "payload": payload], in: nil, in: .page, completionHandler: nil)
     }
 
     func emit(_ name: String, _ payload: [String: Any]) {
-        guard let webView else { return }
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let json = String(data: data, encoding: .utf8) else { return }
-        webView.evaluateJavaScript("window.__etEvent(\"\(name)\", \(json));", completionHandler: nil)
+        webView?.callAsyncJavaScript("window.__etEvent(name, payload)",
+            arguments: ["name": name, "payload": payload], in: nil, in: .page, completionHandler: nil)
     }
 
     // MARK: - State persistence

@@ -10,12 +10,12 @@
 
 - **网络管理**：创建、编辑、复制、删除网络；支持公共节点、自建节点、TOML 导入三种方式。
 - **多实例并行**：每个网络独立配置、独立 RPC 端口，可同时连接多张网络并快速切换。
-- **连接控制**：连接 / 确认断开、异常退出提示、启动时自动连接、登录时启动、关闭窗口后驻留菜单栏。
+- **连接控制**：连接 / 确认断开、异常退出提示、启动时自动连接、登录时启动、关闭窗口后驻留菜单栏。窗口隐藏时暂停已连接网络的界面轮询，保留核心进程、连接握手和退出事件处理。
 - **节点视图**：在线设备、虚拟 IP、P2P/中继链路、延迟、丢包、流量、NAT 类型与版本；支持搜索、筛选、排序。
 - **路由视图**：目标网段、下一跳、路径长度、代理网段与路由统计。
 - **网络拓扑**：实时绘制本机与节点间的 P2P / 中继关系。
 - **配置编辑**：完整暴露 EasyTier 配置项（DHCP、监听端口、MTU、加密、IPv6、延迟优先、多线程、禁用 P2P、退出节点、子网代理、VPN Portal、中继白名单等），实时生成 TOML 预览，可复制、导入与导出。
-- **运行日志**：解析核心日志的级别与模块，支持级别过滤、搜索、自动滚动与一键复制。
+- **运行日志**：解析核心日志的级别与模块，支持级别过滤、搜索、自动滚动与一键复制。界面保留最近 900 条，未读积压超过 256 KiB 时从最近 64 KiB 继续显示并提示。完整输出保留在本次连接的 `core.log` 中。
 - **网络诊断**：核心、RPC、配置、NAT、P2P 五项检查。
 - **快捷开关**：网络总览可自定义显示全部八项网络选项；修改已连接网络时会重新连接。
 - **界面**：浅色 / 深色 / 跟随系统，六种强调色，⌘1 / ⌘, / ⌘N / ⌘R 等快捷键。
@@ -31,7 +31,7 @@
 cd EasyTier
 ./build.sh              # 生成 dist/EasyTier.app（arm64）
 ./build.sh --universal  # 生成 arm64 + x86_64 通用版本
-./build.sh --dmg        # 额外生成 dist/EasyTier-1.0.3.dmg
+./build.sh --dmg        # 额外生成 dist/EasyTier-1.0.4.dmg
 ```
 
 构建仅依赖 Xcode Command Line Tools 中的 `swiftc`，无需安装 Xcode。TOML 解析器随源码打包，正常构建无需联网或安装 npm 依赖。
@@ -83,7 +83,7 @@ EasyTier/
 
 ```bash
 ./scripts/test.sh             # JavaScript 回归、Swift 类型检查、模拟核心启停及日志测试
-./scripts/test.sh --webkit    # 另在真实 WKWebView 中检查焦点、输入、状态和日志滚动
+./scripts/test.sh --webkit    # 另在真实 WKWebView 中检查原生桥接、焦点、输入、节点复用、日志滚动和窗口隐藏恢复
 ./scripts/test-real-core.sh /绝对路径/easytier-core /绝对路径/easytier-cli
 ```
 
@@ -102,7 +102,7 @@ EasyTier/
 
 ```bash
 ./scripts/fetch-core.sh             # 下载并校验 EasyTier 2.6.4 官方发布包
-./build.sh --bundle-core --dmg      # 输出内置核心的 App 和 EasyTier-1.0.3-bundled.dmg
+./build.sh --bundle-core --dmg      # 输出内置核心的 App 和 EasyTier-1.0.4-bundled.dmg
 ```
 
 应用会从包内 `Contents/Resources/bin` 查找核心与 CLI；已手动设置的核心路径仍优先。源码与许可信息见 [EasyTier v2.6.4](https://github.com/EasyTier/EasyTier/tree/v2.6.4)，许可证随打包的核心一起提供。内置核心不会自动授予 TUN 管理员权限。

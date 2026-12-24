@@ -107,6 +107,13 @@ func require(_ condition: @autoclosure () -> Bool, _ message: String) {
         try Data([0xff]).write(to: log)
         require(LogReader.read(log, offset: 0)["offset"] as? Int == 1, "invalid UTF-8 does not stall log cursor")
         require(LogReader.read(log, offset: 999)["reset"] as? Bool == true, "log truncation resets cursor")
+        let backlog = String(repeating: "旧日志\n", count: 50000) + "最新记录\n"
+        try backlog.write(to: log, atomically: true, encoding: .utf8)
+        let tail = LogReader.read(log, offset: 1)
+        let text = tail["data"] as! String
+        require(tail["skipped"] as? Bool == true && text.hasSuffix("最新记录\n") &&
+                !text.contains("�") && text.utf8.count <= 65536 &&
+                tail["offset"] as? Int == backlog.utf8.count, "large log backlogs resume at a bounded UTF-8 tail")
         print("Native regression suite passed")
     }
 }

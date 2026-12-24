@@ -2,10 +2,14 @@ import Cocoa
 import WebKit
 
 final class WebKitTests: NSObject, NSApplicationDelegate, WKNavigationDelegate {
+    let testDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     var window: NSWindow!
     var webView: WKWebView!
     func applicationDidFinishLaunching(_ notification: Notification) {
+        setenv("ET_DATA_DIR", testDir.path, 1)
+        let bridge = Bridge()
         let config = WKWebViewConfiguration()
+        config.userContentController.add(bridge, name: "et")
         config.websiteDataStore = .nonPersistent()
         config.userContentController.addUserScript(WKUserScript(source: """
           window.__testErrors=[];
@@ -13,9 +17,10 @@ final class WebKitTests: NSObject, NSApplicationDelegate, WKNavigationDelegate {
           addEventListener('unhandledrejection',e=>window.__testErrors.push(String(e.reason)));
         """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.addUserScript(WKUserScript(source: """
-          EasyTierBridge.loadState=async()=>({data:JSON.stringify({profiles:[],settings:{autoConnectOnLaunch:false}})});
+          EasyTierBridge.loadState=async()=>({data:JSON.stringify({profiles:[],settings:{autoConnectOnLaunch:false,runAsRoot:false}})});
         """, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
+        bridge.webView = webView
         webView.navigationDelegate = self
         window = NSWindow(contentRect: webView.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = webView
@@ -30,6 +35,7 @@ final class WebKitTests: NSObject, NSApplicationDelegate, WKNavigationDelegate {
           const check=(value,name)=>{if(!value)throw Error(name);checks.push(name)};
           for(let i=0;i<100&&!S.ui.ready;i++)await new Promise(r=>setTimeout(r,20));
           check(S.ui.ready,'app boots with bundled scripts');
+          check(S.meta.os && S.meta.os!=='macOS (Preview)','native bridge returns structured initialization data');
           S.meta={...S.meta,coreAvailable:true,cliAvailable:true};
           const p={...newProfile(),name:'WebKit 回归网络',networkName:'webkit-review',dhcp:true};
           S.profiles=[p];const r=rt(p.id);r.status='connecting';r.connectAt=Date.now();r.coreActive=true;r.sessionId='web-test';
@@ -54,12 +60,23 @@ final class WebKitTests: NSObject, NSApplicationDelegate, WKNavigationDelegate {
           search.blur();openTab('overview');
           check(document.querySelector('.hero-ip .ip').textContent==='10.23.45.67','detail view renders actual DHCP address');
           openOverview();check(document.querySelector('.net-ip').textContent==='10.23.45.67','overview card renders actual DHCP address');
+          const page=document.querySelector('#view .page');
+          const chart=document.querySelector('.banner-spark svg');
+          for(let i=0;i<100;i++){
+            appendLog(p.id,'info','test','live-'+i);
+            await pollProfile(p,true);
+          }
+          check(page.isConnected && chart.isConnected && page.textContent.includes('live-99'),'live updates retain the page and chart while updating activity');
           check(!document.body.textContent.includes('10.144.144.23'),'live views contain no mock DHCP address');
           check(window.__testErrors.length===0,'no browser errors or unhandled promises');
           window.__etEvent('coreExit',{id:p.id,sessionId:'old-session',code:1});
           check(r.status==='running' && r.coreActive,'old core exit event cannot stop the new session');
           r.logs=[];for(let i=0;i<900;i++)appendLog(p.id,'info','test','row-'+i);
-          openNetwork(p.id);openTab('logs');appendLog(p.id,'info','test','rollover-newest');appendLogsLive();
+          openNetwork(p.id);openTab('logs');
+          const kept=document.querySelectorAll('#console .log-line')[1];
+          appendLog(p.id,'info','test','rollover-newest');appendLogsLive();
+          await pollProfile(p,true);
+          check(kept===document.querySelector('#console .log-line'),'only the expired log row is removed');
           check(document.querySelectorAll('#console .log-line').length===900 && document.querySelector('#console').textContent.includes('rollover-newest'),'rolling log view updates after reaching its 900-line cap');
           openOverview();S.settings.theme='dark';applyTheme();
           return {checks,errors:window.__testErrors};
@@ -67,16 +84,34 @@ final class WebKitTests: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             switch result {
             case .success(let value):
                 print("WebKit regression:", value)
-                let cfg = WKSnapshotConfiguration()
-                self.webView.takeSnapshot(with: cfg) { image, error in
-                    if CommandLine.arguments.count > 2, let image, let tiff = image.tiffRepresentation,
-                       let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                        try? png.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+                self.window.orderOut(nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    self.webView.evaluateJavaScript("document.hidden") { hidden, _ in
+                        guard hidden as? Bool == true else { fputs("Window did not suspend\n", stderr); exit(1) }
+                        self.window.orderFront(nil)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                            self.webView.evaluateJavaScript("!document.hidden && !window.__testErrors.length") { visible, _ in
+                                guard visible as? Bool == true else { fputs("Window did not resume\n", stderr); exit(1) }
+                                print("WebKit hide and resume: PASS")
+                                self.finish()
+                            }
+                        }
                     }
-                    exit(0)
                 }
             case .failure(let error): fputs("WebKit failure: \(error)\n", stderr); exit(1)
             }
+        }
+    }
+
+    private func finish() {
+        let cfg = WKSnapshotConfiguration()
+        self.webView.takeSnapshot(with: cfg) { image, error in
+            if CommandLine.arguments.count > 2, let image, let tiff = image.tiffRepresentation,
+               let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+            }
+            try? FileManager.default.removeItem(at: self.testDir)
+            exit(0)
         }
     }
 }

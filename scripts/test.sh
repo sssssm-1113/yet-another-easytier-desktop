@@ -14,6 +14,6 @@ swiftc Sources/PrivilegeSession.swift Sources/CoreRuntime.swift Sources/Shell.sw
 swiftc -D PRIVILEGE_TESTING Sources/PrivilegeSession.swift Sources/CoreRuntime.swift Sources/Shell.swift Tests/privilege-session-tests.swift -o "$TMP/privilege-session-tests"
 "$TMP/privilege-session-tests"
 if [[ "${1:-}" == "--webkit" ]]; then
-  swiftc -parse-as-library Tests/webkit-tests.swift -o "$TMP/webkit-tests"
+  swiftc -parse-as-library Sources/{AppDelegate,Bridge,CoreRuntime,LogReader,PrivilegeSession,Shell}.swift Tests/webkit-tests.swift -o "$TMP/webkit-tests"
   "$TMP/webkit-tests" "$ROOT/ui"
 fi

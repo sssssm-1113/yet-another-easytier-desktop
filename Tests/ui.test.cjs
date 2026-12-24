@@ -179,3 +179,43 @@ test('all network options can be selected for the overview and saved in TOML',as
     assert.equal(run(`parseTOMLProfile(buildTOML(p))[${JSON.stringify(key)}]`),!before);
   }
 });
+
+test('hidden windows suspend steady polling but can finish a menu connection',async()=>{
+  const {run,ctx,bridge,events}=harness();
+  let calls=0,reads=0;
+  bridge.cli=async()=>{calls++;return {ok:true,stdout:'[]'}};
+  bridge.readLog=async()=>{reads++;return {data:'',offset:0}};
+  run('S.ui.ready=true');
+  ctx.document.hidden=true;
+  for(let i=0;i<1000;i++)await run('liveTick()');
+  assert.deepEqual([calls,reads,run('paints')],[0,0,0]);
+  run("r.status='connecting';r.connectAt=Date.now()");
+  await run('liveTick()');
+  assert.deepEqual([calls,reads,run('paints'),run('r.status')],[2,0,0,'running']);
+  ctx.document.hidden=false;
+  run('r.lastPoll=0');
+  events.visibilitychange();
+  await new Promise(setImmediate);
+  assert.equal(calls,4);
+  assert.equal(reads,1);
+  assert.ok(run('paints')>0);
+});
+
+test('one paint per multi-network poll, no paint on idle ticks',async()=>{
+  const {run}=harness();
+  run("S.ui.ready=true;var second=newProfile();S.profiles.push(second);Object.assign(rt(second.id),{status:'running',coreActive:true})");
+  await run('liveTick()');
+  assert.equal(run('paints'),1);
+  await run('liveTick()');
+  assert.equal(run('paints'),1);
+});
+
+test('a late RPC response cannot repaint a hidden window',async()=>{
+  const {run,ctx,bridge}=harness(), response=deferred();
+  bridge.cli=()=>response.promise;
+  const tick=run('realTick()');
+  ctx.document.hidden=true;
+  response.resolve({ok:true,stdout:'[]'});
+  await tick;
+  assert.equal(run('paints'),0);
+});
